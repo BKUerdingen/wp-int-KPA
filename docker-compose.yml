@@ -1,8 +1,16 @@
-# Lokale WordPress-Entwicklungsumgebung (Team KPA)
+# Lokale WordPress-Entwicklungsumgebung (Team KPA) mit Reverse Proxy
 # Start:  docker compose up -d
-# Stopp:  docker compose down        (Daten bleiben im Volume db_data erhalten)
+# Stopp:  docker compose down        (Daten bleiben in den Volumes erhalten)
+#
+# Erreichbar nur noch über den Nginx Proxy Manager (Ports 80/443, Verwaltung auf 81):
+#   https://wp.localhost       -> wordpress:80
+#   https://pma.localhost      -> phpmyadmin:80   (zusätzlich Passwortschutz)
+#   https://wiki.localhost     -> wiki:3000
+#   https://grafana.localhost  -> grafana:3000
+# Alle anderen Services mappen KEINE Ports mehr nach außen.
 
 services:
+  # ---------- WordPress-Umgebung (unverändert, nur ohne Ports) ----------
   db:
     image: mariadb:11.4
     restart: unless-stopped
@@ -14,22 +22,18 @@ services:
     volumes:
       - db_data:/var/lib/mysql            # Named Volume -> Datenbank bleibt erhalten
     healthcheck:
-      # Skript ist im offiziellen MariaDB-Image enthalten
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
-    # kein Port nach außen: WordPress und phpMyAdmin erreichen die DB über das Compose-Netzwerk
 
   wordpress:
     image: wordpress:6-php8.3-apache
     restart: unless-stopped
     depends_on:
       db:
-        condition: service_healthy        # WordPress startet erst, wenn die DB "healthy" ist
-    ports:
-      - "${WP_PORT:-8080}:80"
+        condition: service_healthy
     environment:
       WORDPRESS_DB_HOST: db:3306
       WORDPRESS_DB_NAME: ${DB_NAME}
@@ -39,19 +43,89 @@ services:
       WORDPRESS_DEBUG: ${WP_DEBUG:-1}
     volumes:
       - ./wordpress/wp-content:/var/www/html/wp-content   # Bind-Mount: Sync Host <-> Container
+    # kein "ports:" mehr – Zugriff über https://wp.localhost
 
   phpmyadmin:
     image: phpmyadmin:5.2
     restart: unless-stopped
     depends_on:
       db:
-        condition: service_healthy        # phpMyAdmin hängt von der DB ab
-    ports:
-      - "${PMA_PORT:-8081}:80"
+        condition: service_healthy
     environment:
       PMA_HOST: db
       PMA_PORT: 3306
+      PMA_ABSOLUTE_URI: https://pma.localhost/
       UPLOAD_LIMIT: 64M
+    # kein "ports:" mehr – Zugriff über https://pma.localhost
+
+  # ---------- Interne Tools ----------
+  wiki:
+    image: requarks/wiki:2
+    restart: unless-stopped
+    environment:
+      DB_TYPE: sqlite
+      DB_FILEPATH: ./data/wiki.sqlite
+    volumes:
+      - wiki_data:/wiki/data
+    # Zugriff über https://wiki.localhost (Container-Port 3000)
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.localhost/
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+    # Zugriff über https://grafana.localhost (Container-Port 3000)
+
+  # ---------- Reverse Proxy ----------
+  npm-db:
+    image: mariadb:10.5
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${NPM_DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: npm
+      MYSQL_USER: npm
+      MYSQL_PASSWORD: ${NPM_DB_PASSWORD}
+    volumes:
+      - npm_db_data:/var/lib/mysql        # NUR Proxy-Manager-Daten, nicht WordPress
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  npm:
+    image: jc21/nginx-proxy-manager:2
+    restart: unless-stopped
+    depends_on:
+      npm-db:
+        condition: service_healthy
+    ports:
+      - "80:80"     # HTTP (leitet auf HTTPS um)
+      - "443:443"   # HTTPS
+      - "81:81"     # Verwaltungsoberfläche
+    environment:
+      DB_MYSQL_HOST: npm-db
+      DB_MYSQL_PORT: 3306
+      DB_MYSQL_USER: npm
+      DB_MYSQL_PASSWORD: ${NPM_DB_PASSWORD}
+      DB_MYSQL_NAME: npm
+      DISABLE_IPV6: "true"
+    volumes:
+      - ./proxy/data:/data
+      - ./proxy/letsencrypt:/etc/letsencrypt
 
 volumes:
   db_data:
+  npm_db_data:
+  wiki_data:
+  grafana_data:
+
+# Alle Dienste (inkl. NPM) laufen im gleichen Docker-Netzwerk
+networks:
+  default:
+    name: wp-net
