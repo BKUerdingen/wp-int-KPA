@@ -1,6 +1,12 @@
 # Zugangsdaten – nie committen
 .env
 
+# Laufzeitdaten des Nginx Proxy Managers (werden vom Container erstellt, nur Ordner behalten)
+proxy/data/*
+!proxy/data/.gitkeep
+proxy/letsencrypt/*
+!proxy/letsencrypt/.gitkeep
+
 # Medien-Uploads nicht versionieren (nur Ordner behalten)
 wordpress/wp-content/uploads/*
 !wordpress/wp-content/uploads/.gitkeep
